@@ -1,0 +1,152 @@
+{
+    "_comment": "DO NOT EDIT: FILE GENERATED AUTOMATICALLY BY PTERODACTYL PANEL - PTERODACTYL.IO",
+    "meta": {
+        "version": "PTDL_v2",
+        "update_url": null
+    },
+    "exported_at": "2026-12-15T04:50:20+00:00",
+    "name": "SixM",
+    "author": "talk@savagecore.uk",
+    "description": "SixM dedicated server for Pterodactyl, built natively for Linux from source: no game install, no Wine and no GPU. Players join the UDP allocation from the game; the console invites friends or lists the server publicly.",
+    "features": [],
+    "docker_images": {
+        "Debian 12": "ghcr.io\/pterodactyl\/yolks:debian_bookworm"
+    },
+    "file_denylist": [],
+    "startup": ".\/sixm-server",
+    "config": {
+        "files": "{\"server.toml\":{\"parser\":\"file\",\"find\":{\"bind =\":\"bind = \\\"0.0.0.0:{{server.build.default.port}}\\\"\",\"open_port =\":\"open_port = false\",\"who =\":\"who = \\\"{{env.WHO}}\\\"\",\"max_players =\":\"max_players = {{env.MAX_PLAYERS}}\",\"old_builds =\":\"old_builds = \\\"{{env.OLD_BUILDS}}\\\"\",\"first_join =\":\"first_join = {{env.FIRST_JOIN}}\",\"name =\":\"name = \\\"{{env.SERVER_NAME}}\\\"\",\"description =\":\"description = \\\"{{env.SERVER_DESCRIPTION}}\\\"\",\"tags =\":\"tags = {{env.SERVER_TAGS}}\",\"story =\":\"story = {{env.LIST_STORY}}\",\"required =\":\"required = {{env.FLUXER_REQUIRED}}\"}}}",
+        "startup": "{\r\n    \"done\": \"sixm-server on\"\r\n}",
+        "logs": "[]",
+        "stop": "^C"
+    },
+    "scripts": {
+        "installation": {
+            "script": "#!\/bin\/bash\n# SixM server for Pterodactyl, built for Linux from source.\n#\n# SixM's releases carry only the Windows server program. The official Linux\n# path is to build it (HOSTING.md, \"On Linux, without Docker\"): this runs in\n# rust:1.98.1-bookworm, the image SixM's own Dockerfile builds with, and the\n# server runs on ghcr.io\/pterodactyl\/yolks:debian_bookworm.\n#\n# Server Files: \/mnt\/server\n\nset -euo pipefail\n\nREPO=\"traidy2222\/sixm\"\nSERVER_DIR=\"\/mnt\/server\"\nBUILD_DIR=\"\/root\/sixm-build\"\nVERSION_FILE=\"${SERVER_DIR}\/.sixm-version\"\n\nsay() { echo; echo \"==> $*\"; }\nfail() { echo; echo \"error: $*\" >&2; exit 1; }\n\nmkdir -p \"${SERVER_DIR}\"\n\nsay \"SixM server install\"\n\n# ---- Which release -------------------------------------------------------\nVERSION=\"${SIXM_VERSION:-}\"\nif [ -z \"${VERSION}\" ]; then\n    echo \"Looking up the newest SixM release...\"\n    VERSION=\"$(curl -fsSLI -o \/dev\/null -w '%{url_effective}' \"https:\/\/github.com\/${REPO}\/releases\/latest\" | sed 's#.*\/tag\/##')\" \\\n        || fail \"could not reach github.com\/${REPO} to find the newest release.\"\nfi\n[ -n \"${VERSION}\" ] || fail \"no SixM version was found; set SixM Version in the panel.\"\ncase \"${VERSION}\" in\n    *[!A-Za-z0-9._-]*) fail \"unexpected SixM version '${VERSION}'.\" ;;\nesac\necho \"SixM version: ${VERSION}\"\n\n# ---- Build only when the installed program differs -----------------------\nif [ -x \"${SERVER_DIR}\/sixm-server\" ] && [ \"$(cat \"${VERSION_FILE}\" 2>\/dev\/null || true)\" = \"${VERSION}\" ]; then\n    echo \"SixM ${VERSION} is already installed; keeping the build.\"\nelse\n    say \"Building sixm-server ${VERSION} (several minutes; watch this log)\"\n    rm -rf \"${BUILD_DIR}\"\n    mkdir -p \"${BUILD_DIR}\"\n    git clone --quiet --depth 1 --branch \"${VERSION}\" \"https:\/\/github.com\/${REPO}.git\" \"${BUILD_DIR}\" \\\n        || fail \"could not clone ${REPO} at '${VERSION}'. Check SixM Version and the node's network.\"\n\n    cd \"${BUILD_DIR}\"\n    # The toolchain file also asks for the Windows target. This image is\n    # already the Rust version SixM builds with, so drop it and build Linux.\n    rm -f rust-toolchain.toml\n\n    # The build is the memory-hungry part. Wings caps install containers at\n    # docker.installer_limits.memory (1 GiB by default) or the server's own\n    # memory limit, whichever is higher. Size the jobs to fit, and say what to\n    # raise if the kernel kills the compiler.\n    memory_mb=0\n    for f in \/sys\/fs\/cgroup\/memory.max \/sys\/fs\/cgroup\/memory\/memory.limit_in_bytes; do\n        [ -r \"$f\" ] || continue\n        v=\"$(cat \"$f\")\"\n        case \"$v\" in\n            ''|max|*[!0-9]*) continue ;;\n        esac\n        memory_mb=$(( v \/ 1024 \/ 1024 ))\n        break\n    done\n    if [ -n \"${BUILD_JOBS:-}\" ]; then\n        jobs=\"${BUILD_JOBS}\"\n    elif [ \"$memory_mb\" -gt 0 ]; then\n        jobs=$(( memory_mb \/ 1536 ))\n        if [ \"$jobs\" -lt 1 ]; then jobs=1; fi\n        if [ \"$jobs\" -gt 8 ]; then jobs=8; fi\n    else\n        jobs=2\n    fi\n    export CARGO_BUILD_JOBS=\"$jobs\"\n    if [ \"$memory_mb\" -gt 0 ]; then\n        echo \"Build jobs: ${jobs} (install container memory: ${memory_mb} MB)\"\n    else\n        echo \"Build jobs: ${jobs}\"\n    fi\n    if [ \"$memory_mb\" -gt 0 ] && [ \"$memory_mb\" -lt 3072 ]; then\n        echo \"warning: ${memory_mb} MB is tight for this Rust build; about 4 GB is comfortable.\"\n        echo \"         If the compiler is killed, raise docker.installer_limits.memory in the node's\"\n        echo \"         Wings config, or give this server a higher memory limit, then reinstall.\"\n    fi\n\n    export CARGO_TARGET_DIR=\"${BUILD_DIR}\/target\"\n    export CARGO_TERM_COLOR=never\n    export CARGO_TERM_PROGRESS_WHEN=never\n\n    cargo build --locked --release -p sixm-server \\\n        || fail \"the SixM build failed; the compiler output above says why.\"\n\n    install -m 0755 \"${CARGO_TARGET_DIR}\/release\/sixm-server\" \"${SERVER_DIR}\/sixm-server\"\n    printf '%s\\n' \"${VERSION}\" > \"${VERSION_FILE}\"\n\n    cd \/\n    rm -rf \"${BUILD_DIR}\"\nfi\n\n# ---- Defaults, admins and backups ----------------------------------------\ncd \"${SERVER_DIR}\"\n\nsay \"Writing SixM's default settings and resources\"\n.\/sixm-server init || fail \"sixm-server init failed.\"\n\n# The console and the Panel variable write the same file; keep both.\nif [ -n \"${ADMIN_KEYS:-}\" ]; then\n    say \"Adding admin keys\"\n    IFS=', ' read -r -a admin_keys <<< \"${ADMIN_KEYS}\"\n    for key in \"${admin_keys[@]}\"; do\n        [ -n \"${key}\" ] || continue\n        grep -qxF \"${key}\" \"${SERVER_DIR}\/admins.txt\" 2>\/dev\/null || printf '%s\\n' \"${key}\" >> \"${SERVER_DIR}\/admins.txt\"\n    done\nfi\n\n# What a backup keeps: the server's identity, settings, admins and world.\n# The program is rebuilt on reinstall, so it is not kept. Upstream's update\n# guide lists the same set to preserve.\nif [ ! -f \"${SERVER_DIR}\/.pteroignore\" ]; then\n    say \"Writing .pteroignore\"\n    cat > \"${SERVER_DIR}\/.pteroignore\" <<'IGNORE'\n*\n!sixm-server.key\n!sixm-server.cert\n!sixm-server.story.key\n!sixm-server.character-names.json\n!server.toml\n!admins.txt\n!bans.json\n!whitelist*.json\n!names.txt\n!resources\/\n!data\/\nIGNORE\nfi\n\nsay \"SixM ${VERSION} is installed\"\necho \"Start the server. In friends mode, type 'invite' in the console for the code to send players.\"\n",
+            "container": "rust:1.98.1-bookworm",
+            "entrypoint": "bash"
+        }
+    },
+    "variables": [
+        {
+            "name": "[INSTALL] SixM Version",
+            "description": "Release tag to build, for example p11.196. Leave empty for the newest SixM release. Click Reinstall to apply a change.",
+            "env_variable": "SIXM_VERSION",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:20",
+            "field_type": "text"
+        },
+        {
+            "name": "[INSTALL] Build Jobs",
+            "description": "Optional cargo parallelism while building. Leave empty to size it from the install container's memory. Reinstall to apply.",
+            "env_variable": "BUILD_JOBS",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|integer|min:1|max:64",
+            "field_type": "text"
+        },
+        {
+            "name": "[SERVER] Server Name",
+            "description": "The name on the SixM server list and in the game browser, up to 48 characters.",
+            "env_variable": "SERVER_NAME",
+            "default_value": "SixM Server",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|max:48",
+            "field_type": "text"
+        },
+        {
+            "name": "[SERVER] Description",
+            "description": "Optional listing description, up to 300 characters.",
+            "env_variable": "SERVER_DESCRIPTION",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:300",
+            "field_type": "text"
+        },
+        {
+            "name": "[SERVER] Tags",
+            "description": "TOML array of listing tags, for example [\"eu\", \"chill\"]. The list keeps up to eight.",
+            "env_variable": "SERVER_TAGS",
+            "default_value": "[]",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:160",
+            "field_type": "text"
+        },
+        {
+            "name": "[SERVER] Join Mode",
+            "description": "home: only your network. friends: invite code, not listed. everyone: invite code and the public SixM list.",
+            "env_variable": "WHO",
+            "default_value": "friends",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|in:home,friends,everyone",
+            "field_type": "text"
+        },
+        {
+            "name": "[SERVER] Max Players",
+            "description": "Players allowed at once, 1 to 1024. The upstream list is tuned for up to 1024.",
+            "env_variable": "MAX_PLAYERS",
+            "default_value": "32",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer|min:1|max:1024",
+            "field_type": "text"
+        },
+        {
+            "name": "[SERVER] First Join",
+            "description": "true or false: require a unique saved character name before joining. Back up sixm-server.character-names.json.",
+            "env_variable": "FIRST_JOIN",
+            "default_value": "false",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|in:true,false",
+            "field_type": "text"
+        },
+        {
+            "name": "[SERVER] Fluxer Required",
+            "description": "true or false: only let in players signed in with Fluxer. The server needs no Fluxer secret.",
+            "env_variable": "FLUXER_REQUIRED",
+            "default_value": "false",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|in:true,false",
+            "field_type": "text"
+        },
+        {
+            "name": "[SERVER] List Story Mode",
+            "description": "true or false: list the server twice, free roam and story mode, each with its own players. Used only when Join Mode is everyone.",
+            "env_variable": "LIST_STORY",
+            "default_value": "false",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|in:true,false",
+            "field_type": "text"
+        },
+        {
+            "name": "[SERVER] Admin Keys",
+            "description": "Comma-separated player public keys added to admins.txt at install. Reinstall to apply. Easier: admin add #id in the console.",
+            "env_variable": "ADMIN_KEYS",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:2000",
+            "field_type": "text"
+        },
+        {
+            "name": "[SERVER] Old Builds",
+            "description": "What to do with older game builds: warn lets them in with a private notice, refuse turns them away before loading.",
+            "env_variable": "OLD_BUILDS",
+            "default_value": "warn",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|in:warn,refuse",
+            "field_type": "text"
+        }
+    ]
+}
